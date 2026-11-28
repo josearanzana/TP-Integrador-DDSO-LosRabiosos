@@ -3,6 +3,8 @@ package ar.edu.unsam.ddso.tp.services;
 import ar.edu.unsam.ddso.tp.models.Tag;
 import ar.edu.unsam.ddso.tp.repositories.TagRepository;
 import org.springframework.stereotype.Service;
+import ar.edu.unsam.ddso.tp.exception.ResourceNotFoundException;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 
@@ -15,6 +17,7 @@ public class TagService {
         this.tagRepository = tagRepository;
     }
 
+    @Transactional
     public Tag guardar(Tag tag) {
         return tagRepository.save(tag);
     }
@@ -25,6 +28,6 @@ public class TagService {
 
     public Tag buscarPorId(Long id) {
         return tagRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Tag no encontrado"));
+                .orElseThrow(() -> new ResourceNotFoundException("Tag no encontrado"));
     }
 }

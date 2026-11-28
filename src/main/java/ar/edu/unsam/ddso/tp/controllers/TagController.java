@@ -1,10 +1,13 @@
 package ar.edu.unsam.ddso.tp.controllers;
 
-import ar.edu.unsam.ddso.tp.models.*;
+import ar.edu.unsam.ddso.tp.models.Tag;
 import ar.edu.unsam.ddso.tp.services.TagService;
-import org.springframework.web.bind.annotation.*;
-
 import java.util.List;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/tags")
