@@ -63,6 +63,10 @@ public class DigitalizacionService {
                 .toList();
     }
 
+    public List<Digitalizacion> obtenerPorPieza(Long piezaId) {
+        return digitalizacionRepository.findByPiezaId(piezaId);
+    }//bot
+
     // ---------- Privados ----------
 
     private Digitalizacion buscarPorId(Long id) {
