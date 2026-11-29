@@ -10,4 +10,6 @@ public interface DigitalizacionRepository
         extends JpaRepository<Digitalizacion, Long> {
                 
                 List<Digitalizacion> findByTagsNombre(String nombre);
+
+                List<Digitalizacion> findByPiezaId(Long piezaId);//bot
         }
