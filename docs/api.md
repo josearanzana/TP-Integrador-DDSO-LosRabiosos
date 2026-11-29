@@ -1,59 +1,78 @@
 # API
 
-Base URL: `http://localhost:8080`. Todos los bodies y respuestas son JSON.
+Base URL: `http://localhost:8080`. Los bodies y las respuestas son JSON. La API nunca expone entidades: recibe `*RequestDTO` y devuelve `*ResponseDTO`.
 
-## Tags (catalogación)
+## Catalogación: tags
 
-| Método | Ruta    | Body                     | Respuesta                  |
-| ------ | ------- | ------------------------ | -------------------------- |
-| POST   | `/tags` | `{"nombre": "Historia"}` | Tag creado: `id`, `nombre` |
-| GET    | `/tags` | -                        | Lista de tags              |
+Los tags son un conjunto cerrado. Un administrador lo cambia en tiempo de ejecución con estos endpoints.
 
-## Piezas (digitalización: alta de la pieza)
+| Método | Ruta         | Body                 | Respuesta                                                      |
+| ------ | ------------ | -------------------- | -------------------------------------------------------------- |
+| GET    | `/tags`      | -                    | `200` lista de tags ordenada por nombre                        |
+| POST   | `/tags`      | `{"name": "Prensa"}` | `201` `{"id", "name"}` · `409` si ya existe ese nombre         |
+| PUT    | `/tags/{id}` | `{"name": "..."}`    | `200` tag renombrado · `404` · `409` si el nombre ya está usado |
+| DELETE | `/tags/{id}` | -                    | `204` · `404` · `409` si alguna digitalización lo usa          |
 
-| Método | Ruta      | Body                                      | Respuesta                                                |
-| ------ | --------- | ----------------------------------------- | -------------------------------------------------------- |
-| POST   | `/piezas` | `{"nombre": "...", "descripcion": "..."}` | Pieza creada: `id`, `nombre`, `descripcion`, `fechaAlta` |
-| GET    | `/piezas` | -                                         | Lista de todas las piezas                                |
+Los nombres de tag no distinguen mayúsculas: "prensa" y "Prensa" son el mismo tag.
 
-`fechaAlta` la asigna el sistema con la fecha del día. No se envía en el body.
+## Digitalización: piezas
 
-## Digitalizaciones (digitalización: asociar recursos a la pieza)
+| Método | Ruta           | Body                                | Respuesta                                    |
+| ------ | -------------- | ----------------------------------- | -------------------------------------------- |
+| POST   | `/pieces`      | `{"name": "...", "description": "..."}` | `201` pieza creada · `400` si falta `name` |
+| GET    | `/pieces/{id}` | -                                   | `200` pieza con sus digitalizaciones · `404` |
 
-| Método | Ruta                                 | Body                                   | Respuesta                                                          |
-| ------ | ------------------------------------ | -------------------------------------- | ------------------------------------------------------------------ |
-| POST   | `/piezas/{piezaId}/digitalizaciones` | `{"url": "...", "descripcion": "..."}` | Digitalización creada: `id`, `url`, `descripcion`, `pieza`, `tags` |
-| GET    | `/piezas/digitalizaciones`           | -                                      | Lista de todas las digitalizaciones                                |
+La `creationDate` (fecha de alta) la asigna el sistema con la fecha del día.
 
-## Asociar tags (catalogación)
+```json
+{
+  "id": 1,
+  "name": "Diario Clarin",
+  "description": "Edicion del 17 de octubre de 1950",
+  "creationDate": "2026-11-01",
+  "digitizations": [
+    {"id": 1, "pieceId": 1, "url": "https://...", "description": "Tapa",
+     "tags": [{"id": 3, "name": "Historia"}, {"id": 1, "name": "Prensa"}]}
+  ]
+}
+```
 
-| Método | Ruta                                                       | Body | Respuesta                          |
-| ------ | ---------------------------------------------------------- | ---- | ---------------------------------- |
-| POST   | `/piezas/digitalizaciones/{digitalizacionId}/tags/{tagId}` | -    | Digitalización con el tag agregado |
+## Digitalización y catalogación: digitalizaciones
 
-El tag tiene que existir antes. Los tags no son libres: se eligen del conjunto creado con `POST /tags`.
+| Método | Ruta                                       | Body                                | Respuesta                                                 |
+| ------ | ------------------------------------------ | ----------------------------------- | --------------------------------------------------------- |
+| POST   | `/pieces/{pieceId}/digitizations`          | `{"url": "...", "description": "..."}` | `201` digitalización creada · `404` si no existe la pieza |
+| POST   | `/digitizations/{id}/tags/{tagId}`         | -                                   | `200` digitalización con el tag · `404` · `409` si ya lo tenía |
+| DELETE | `/digitizations/{id}/tags/{tagId}`         | -                                   | `200` digitalización sin el tag · `404` · `409` si no lo tenía |
 
-## Búsquedas (disponibilización)
+## Disponibilización: búsqueda de piezas
 
-Las búsquedas de piezas devuelven una lista de piezas, no de digitalizaciones.
+`GET /pieces` busca **piezas** (no digitalizaciones), con todos los filtros opcionales y combinables (se aplican con AND). Sin filtros lista todas. Como va a haber muchas piezas, el filtro corre en la base y el resultado siempre viene paginado.
 
-| Método | Ruta                              | Parámetro              | Descripción                                                           |
-| ------ | --------------------------------- | ---------------------- | --------------------------------------------------------------------- |
-| GET    | `/piezas/buscar`                  | `nombre`               | Piezas cuyo nombre contiene el texto (sin distinguir mayúsculas)      |
-| GET    | `/piezas/buscarPorDescripcion`    | `descripcion`          | Piezas cuya descripción contiene el texto (sin distinguir mayúsculas) |
-| GET    | `/piezas/buscarPorFecha`          | `fecha` (`yyyy-MM-dd`) | Piezas dadas de alta en esa fecha                                     |
-| GET    | `/piezas/buscarPiezasPorTag`      | `tag`                  | Piezas que tienen alguna digitalización con ese tag (nombre exacto)   |
-| GET    | `/piezas/digitalizaciones/buscar` | `tag`                  | Digitalizaciones con ese tag (nombre exacto)                          |
+| Parámetro     | Ejemplo        | Descripción                                                     |
+| ------------- | -------------- | --------------------------------------------------------------- |
+| `name`        | `diario`       | El nombre contiene el texto (sin distinguir mayúsculas)         |
+| `description` | `1950`         | La descripción contiene el texto (sin distinguir mayúsculas)    |
+| `from`        | `2026-11-01`   | Fecha de alta mayor o igual (`aaaa-mm-dd`)                      |
+| `to`          | `2026-11-30`   | Fecha de alta menor o igual (`aaaa-mm-dd`)                      |
+| `tag`         | `prensa`       | Alguna digitalización de la pieza tiene ese tag                 |
+| `page`        | `0`            | Número de página, desde 0 (por defecto 0)                       |
+| `size`        | `10`           | Tamaño de página (por defecto 10, máximo 50)                    |
+
+Ejemplo: `GET /pieces?tag=prensa&from=2026-11-01&page=0&size=5`
+
+```json
+{"content": [ /* piezas como en GET /pieces/{id} */ ], "page": 0, "size": 5, "totalElements": 2, "totalPages": 1}
+```
+
+Para una fecha exacta se usa el mismo valor en `from` y `to`.
 
 ## Errores
 
-| Situación                               | Status | Body                     |
-| --------------------------------------- | ------ | ------------------------ |
-| Pieza, tag o digitalización inexistente | 404    | `{"error": "<mensaje>"}` |
+Todos los errores devuelven `{"error": "<mensaje>"}`.
 
-## Limitaciones conocidas
-
-- Las búsquedas no están paginadas.
-- Las búsquedas no se pueden combinar: cada filtro es un endpoint distinto.
-- Una `fecha` con formato inválido devuelve 500 en lugar de 400.
-- La respuesta de una pieza no incluye sus digitalizaciones.
+| Status | Cuándo                                                                     |
+| ------ | -------------------------------------------------------------------------- |
+| 400    | Body inválido (campo obligatorio vacío, JSON mal formado) o fecha mal escrita |
+| 404    | No existe la pieza, la digitalización o el tag                             |
+| 409    | Se viola una regla de negocio (tag duplicado, tag en uso, tag ya asignado o no asignado) |

@@ -2,162 +2,223 @@
 
 ## 1. Diagrama de clases de dominio
 
+Las reglas de negocio propias del objeto viven en la entidad, por ejemplo no repetir un tag en una digitalización. Las que necesitan consultar la base, como que el nombre de un tag no esté usado, quedan en el service.
+
 ```mermaid
 classDiagram
-    class Pieza {
+    class Piece {
         Long id
-        String nombre
-        String descripcion
-        LocalDate fechaAlta
+        String name
+        String description
+        LocalDate creationDate
+        addDigitization(Digitization)
     }
-    class Digitalizacion {
+    class Digitization {
         Long id
         String url
-        String descripcion
-        agregarTag(Tag)
+        String description
+        addTag(Tag)
+        removeTag(Tag)
+        hasTag(Tag) boolean
     }
     class Tag {
         Long id
-        String nombre
+        String name
     }
-    Pieza "1" -- "*" Digitalizacion : digitalizaciones
-    Digitalizacion "*" --> "*" Tag : tags
+    class TagAlreadyAssignedException
+    class TagNotAssignedException
+    Piece "1" -- "*" Digitization : digitizations
+    Digitization "*" --> "*" Tag : tags
+    Digitization ..> TagAlreadyAssignedException : lanza
+    Digitization ..> TagNotAssignedException : lanza
 ```
 
-## 2. Diagrama de arquitectura (capas)
+## 2. Diagrama de arquitectura (capas de Fowler)
+
+Es un monolito: un solo componente Spring Boot y una sola base. Hay dos presentaciones (la API REST y el bot) que usan la misma capa de servicio.
 
 ```mermaid
 flowchart TD
-    Cliente["Cliente HTTP / Bot de Telegram"]
-    subgraph Monolito["Aplicación Spring Boot"]
+    Http["Cliente HTTP"]
+    Tg["Telegram"]
+    subgraph App["Monolito Spring Boot"]
         direction TB
-        C["controllers<br/>PiezaController, DigitalizacionController, TagController"]
-        S["services<br/>PiezaService, DigitalizacionService, TagService"]
-        R["repositories<br/>PiezaRepository, DigitalizacionRepository, TagRepository"]
-        M["models<br/>Pieza, Digitalizacion, Tag"]
+        subgraph P["Presentación"]
+            C["controller<br/>PieceController, DigitizationController, TagController"]
+            B["bot<br/>TelegramBot, BotCommandHandler"]
+        end
+        D["dto<br/>*RequestDTO, *ResponseDTO, PageResponseDTO"]
+        S["service (capa de servicio)<br/>PieceService, DigitizationService, TagService, SearchService"]
+        M["model (dominio)<br/>Piece, Digitization, Tag + model/exceptions"]
+        R["repository (fuente de datos)<br/>PieceRepository + PieceSpecifications, DigitizationRepository, TagRepository"]
         E["exception<br/>ResourceNotFoundException, GlobalExceptionHandler"]
     end
     DB[("H2")]
-    Cliente --> C
+    Http --> C
+    Tg <--> B
     C --> S
-    S --> R
+    B --> S
+    C -.usa.-> D
+    S -.mapea a.-> D
     S --> M
+    S --> R
     R --> DB
-    S -.->|lanza| E
-    E -.->|responde 404| Cliente
+    E -.traduce errores a HTTP.-> Http
 ```
 
-| Capa         | Responsabilidad                                             | Clases                                                         |
-| ------------ | ----------------------------------------------------------- | -------------------------------------------------------------- |
-| controllers  | Reciben HTTP y delegan en el service, sin lógica de negocio | `PiezaController`, `DigitalizacionController`, `TagController` |
-| services     | Orquestan: buscan entidades, aplican reglas y persisten     | `PiezaService`, `DigitalizacionService`, `TagService`          |
-| repositories | Acceso a datos (Spring Data JPA)                            | `PiezaRepository`, `DigitalizacionRepository`, `TagRepository` |
-| models       | Entidades JPA del dominio                                   | `Pieza`, `Digitalizacion`, `Tag`                               |
-| exception    | Errores de "no encontrado" y su traducción a HTTP           | `ResourceNotFoundException`, `GlobalExceptionHandler`          |
+| Capa       | Paquete              | Responsabilidad                                                                 |
+| ---------- | -------------------- | ------------------------------------------------------------------------------- |
+| Presentación | `controller`, `bot` | Traducen HTTP o un comando de Telegram en una llamada al service. Sin lógica de negocio |
+| Transporte | `dto`                | `record`s de entrada y salida. Ninguna entidad sale de la capa de servicio       |
+| Servicio   | `service`            | Orquesta: busca entidades, invoca las reglas del modelo, persiste y mapea a DTO. Transacciones |
+| Dominio    | `model`              | Entidades JPA con sus invariantes, y excepciones de negocio (`model/exceptions`) |
+| Datos      | `repository`         | Spring Data JPA. `PieceSpecifications` arma la búsqueda combinada               |
+| Errores    | `exception`          | "No encontrado" y el `@RestControllerAdvice` que mapea todo a 400/404/409        |
+
+Cada service corresponde a un proceso del Archivo Digital:
+
+| Proceso           | Service                                   |
+| ----------------- | ----------------------------------------- |
+| Digitalización    | `PieceService`, `DigitizationService`     |
+| Catalogación      | `TagService`, `DigitizationService` (asociar tags) |
+| Disponibilización | `SearchService`                           |
+| Visualización     | bot (`BotCommandHandler`) sobre `SearchService` |
 
 ## 3. Diagrama de base de datos
 
 ```mermaid
 erDiagram
-    PIEZA {
+    PIECES {
         bigint id PK
-        varchar nombre
-        varchar descripcion
-        date fecha_alta
+        varchar name
+        varchar description
+        date creation_date "indexada"
     }
-    DIGITALIZACION {
+    DIGITIZATIONS {
         bigint id PK
         varchar url
-        varchar descripcion
-        bigint pieza_id FK
+        varchar description
+        bigint piece_id FK
     }
-    TAG {
+    TAGS {
         bigint id PK
-        varchar nombre
+        varchar name "unique"
     }
-    DIGITALIZACION_TAGS {
-        bigint digitalizacion_id FK
-        bigint tags_id FK
+    DIGITIZATION_TAGS {
+        bigint digitization_id PK,FK
+        bigint tag_id PK,FK
     }
-    PIEZA ||--o{ DIGITALIZACION : tiene
-    DIGITALIZACION ||--o{ DIGITALIZACION_TAGS : tiene
-    TAG ||--o{ DIGITALIZACION_TAGS : etiqueta
+    PIECES ||--o{ DIGITIZATIONS : tiene
+    DIGITIZATIONS ||--o{ DIGITIZATION_TAGS : ""
+    TAGS ||--o{ DIGITIZATION_TAGS : ""
 ```
 
-`DIGITALIZACION_TAGS` es la tabla intermedia que JPA genera para la relación
-muchos a muchos entre digitalizaciones y tags.
+`DIGITIZATION_TAGS` es la tabla intermedia de la relación muchos a muchos entre digitalizaciones y tags.
 
 ## 4. Diagramas de secuencia
 
 Cada participante indica entre corchetes la capa a la que pertenece.
 
-### 4.1 Crear una digitalización de una pieza
+### 4.1 Catalogar: asociar un tag a una digitalización
 
 ```mermaid
 sequenceDiagram
     actor Cliente
-    participant C as DigitalizacionController<br/>[controller]
-    participant S as DigitalizacionService<br/>[service]
-    participant PR as PiezaRepository<br/>[repository]
-    participant DR as DigitalizacionRepository<br/>[repository]
+    participant C as DigitizationController<br/>[controller]
+    participant S as DigitizationService<br/>[service]
+    participant DR as DigitizationRepository<br/>[repository]
+    participant TR as TagRepository<br/>[repository]
+    participant D as Digitization<br/>[model]
     participant H as GlobalExceptionHandler<br/>[exception]
 
-    Cliente->>C: POST /piezas/{piezaId}/digitalizaciones
-    C->>S: crear(piezaId, digitalizacion)
-    S->>PR: findById(piezaId)
-    alt la pieza no existe
+    Cliente->>C: POST /digitizations/{id}/tags/{tagId}
+    C->>S: addTag(id, tagId)
+    S->>DR: findById(id)
+    S->>TR: findById(tagId)
+    alt la digitalización o el tag no existen
         S-->>H: ResourceNotFoundException
-        H-->>Cliente: 404 {"error": "Pieza no encontrada"}
-    else la pieza existe
-        S->>S: digitalizacion.setPieza(pieza)
-        S->>DR: save(digitalizacion)
-        DR-->>S: digitalizacion guardada
-        S-->>C: digitalizacion
-        C-->>Cliente: 200 digitalizacion
+        H-->>Cliente: 404 {"error": ...}
+    else existen
+        S->>D: addTag(tag)
+        alt ya tenía el tag
+            D-->>H: TagAlreadyAssignedException
+            H-->>Cliente: 409 {"error": ...}
+        else
+            S->>DR: save(digitization)
+            S->>S: DtoMapper.toDigitizationDto
+            S-->>C: DigitizationResponseDTO
+            C-->>Cliente: 200
+        end
     end
 ```
 
-### 4.2 Asociar un tag a una digitalización
+### 4.2 Disponibilizar: búsqueda combinada y paginada
 
 ```mermaid
 sequenceDiagram
     actor Cliente
-    participant C as DigitalizacionController<br/>[controller]
-    participant S as DigitalizacionService<br/>[service]
-    participant DR as DigitalizacionRepository<br/>[repository]
-    participant TR as TagRepository<br/>[repository]
-    participant D as Digitalizacion<br/>[model]
+    participant C as PieceController<br/>[controller]
+    participant S as SearchService<br/>[service]
+    participant PS as PieceSpecifications<br/>[repository]
+    participant PR as PieceRepository<br/>[repository]
+    participant DB as H2
 
-    Cliente->>C: POST /piezas/digitalizaciones/{digitalizacionId}/tags/{tagId}
-    C->>S: agregarTag(digitalizacionId, tagId)
-    S->>DR: findById(digitalizacionId)
-    DR-->>S: digitalizacion
-    S->>TR: findById(tagId)
-    TR-->>S: tag
-    S->>D: agregarTag(tag)
-    S->>DR: save(digitalizacion)
-    DR-->>S: digitalizacion guardada
-    S-->>C: digitalizacion
-    C-->>Cliente: 200 digitalizacion con el tag
+    Cliente->>C: GET /pieces?tag=prensa&from=2026-11-01&page=0&size=10
+    C->>S: searchPieces(PieceSearchRequestDTO)
+    S->>PS: createdFrom(from), hasTag("prensa")
+    PS-->>S: Specification combinada con AND
+    S->>S: PageRequest (tamaño máximo 50)
+    S->>PR: findAll(spec, pageable)
+    PR->>DB: SELECT ... WHERE ... AND EXISTS(...) LIMIT 10 + COUNT
+    DB-->>PR: filas de la página
+    PR-->>S: Page<Piece>
+    S->>S: DtoMapper.toPieceDto (digitalizaciones en lote, @BatchSize)
+    S-->>C: PageResponseDTO<PieceResponseDTO>
+    C-->>Cliente: 200
 ```
 
-Si la digitalización o el tag no existen, el service lanza
-`ResourceNotFoundException` y `GlobalExceptionHandler` responde 404, igual que en 4.1.
-
-### 4.3 Buscar piezas por tag
+### 4.3 Visualizar: búsqueda desde el bot de Telegram
 
 ```mermaid
 sequenceDiagram
-    actor Cliente
-    participant C as DigitalizacionController<br/>[controller]
-    participant S as DigitalizacionService<br/>[service]
-    participant DR as DigitalizacionRepository<br/>[repository]
+    actor Usuario
+    participant T as Telegram
+    participant TB as TelegramBot<br/>[presentación]
+    participant H as BotCommandHandler<br/>[presentación]
+    participant S as SearchService<br/>[service]
 
-    Cliente->>C: GET /piezas/buscarPiezasPorTag?tag=Historia
-    C->>S: buscarPiezasPorTag("Historia")
-    S->>DR: findByTagsNombre("Historia")
-    DR-->>S: digitalizaciones con ese tag
-    S->>S: obtiene la pieza de cada una, sin repetidos
-    S-->>C: lista de piezas
-    C-->>Cliente: 200 lista de piezas
+    Usuario->>T: /tag prensa
+    loop long polling
+        TB->>T: getUpdates(offset)
+    end
+    T-->>TB: mensaje "/tag prensa"
+    TB->>H: reply("/tag prensa")
+    H->>S: searchPieces(tag="prensa", size=5)
+    S-->>H: PageResponseDTO
+    H->>H: formatea piezas y urls
+    H-->>TB: texto
+    TB->>T: sendMessage(chatId, texto)
+    T-->>Usuario: resultados
+```
+
+### 4.4 Administrar tags: borrar un tag
+
+```mermaid
+sequenceDiagram
+    actor Admin
+    participant C as TagController<br/>[controller]
+    participant S as TagService<br/>[service]
+    participant TR as TagRepository<br/>[repository]
+    participant DR as DigitizationRepository<br/>[repository]
+
+    Admin->>C: DELETE /tags/{id}
+    C->>S: delete(id)
+    S->>TR: findById(id)
+    S->>DR: existsByTagsId(id)
+    alt alguna digitalización lo usa
+        S-->>Admin: 409 TagInUseException
+    else no se usa
+        S->>TR: delete(tag)
+        C-->>Admin: 204
+    end
 ```

@@ -14,17 +14,22 @@ import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
+/**
+ * Telegram client using long polling (no public url needed). It only starts when the
+ * TELEGRAM_BOT_TOKEN environment variable (property telegram.bot.token) is set.
+ */
 @Component
 @ConditionalOnProperty(name = "telegram.bot.token")
 public class TelegramBot {
 
-    private static final Logger log = LoggerFactory.getLogger(TelegramBot.class);
-    private static final int MAX_CARACTERES = 4000;
+    private static final Logger LOG = LoggerFactory.getLogger(TelegramBot.class);
+    private static final int MAX_MESSAGE_LENGTH = 4000;
+    private static final long RETRY_DELAY_MS = 5000;
 
     private final RestClient telegram;
     private final BotCommandHandler handler;
-    private long offset = 0;
-    private volatile boolean activo = true;
+    private long offset;
+    private volatile boolean running = true;
 
     public TelegramBot(@Value("${telegram.bot.token}") String token, BotCommandHandler handler) {
         this.telegram = RestClient.create("https://api.telegram.org/bot" + token);
@@ -32,75 +37,77 @@ public class TelegramBot {
     }
 
     @EventListener(ApplicationReadyEvent.class)
-    public void iniciar() {
-        Thread hilo = new Thread(this::escuchar, "telegram-bot");
-        hilo.setDaemon(true);
-        hilo.start();
-        log.info("Bot de Telegram escuchando mensajes");
+    public void start() {
+        Thread thread = new Thread(this::listen, "telegram-bot");
+        thread.setDaemon(true);
+        thread.start();
+        LOG.info("Telegram bot listening for messages");
     }
 
     @PreDestroy
-    public void detener() {
-        activo = false;
+    public void stop() {
+        running = false;
     }
 
-    private void escuchar() {
-        while (activo) {
+    private void listen() {
+        while (running) {
             try {
-                Map<String, Object> respuesta =
+                Map<String, Object> response =
                         telegram.get()
                                 .uri("/getUpdates?timeout=30&offset={offset}", offset)
                                 .retrieve()
                                 .body(new ParameterizedTypeReference<Map<String, Object>>() {});
-                procesar(respuesta);
+                process(response);
             } catch (Exception e) {
-                log.warn("Error al consultar Telegram: {}", e.getMessage());
-                esperar();
+                LOG.warn("Error polling Telegram: {}", e.getMessage());
+                waitBeforeRetry();
             }
         }
     }
 
     @SuppressWarnings("unchecked")
-    private void procesar(Map<String, Object> respuesta) {
-        if (respuesta == null || respuesta.get("result") == null) {
+    private void process(Map<String, Object> response) {
+        if (response == null || response.get("result") == null) {
             return;
         }
-        for (Map<String, Object> update : (List<Map<String, Object>>) respuesta.get("result")) {
+        for (Map<String, Object> update : (List<Map<String, Object>>) response.get("result")) {
             offset = ((Number) update.get("update_id")).longValue() + 1;
-            Map<String, Object> mensaje = (Map<String, Object>) update.get("message");
-            if (mensaje == null || mensaje.get("text") == null) {
+            Map<String, Object> message = (Map<String, Object>) update.get("message");
+            if (message == null || message.get("text") == null) {
                 continue;
             }
-            long chatId = ((Number) ((Map<String, Object>) mensaje.get("chat")).get("id")).longValue();
-            enviar(chatId, responder((String) mensaje.get("text")));
+            Map<String, Object> chat = (Map<String, Object>) message.get("chat");
+            long chatId = ((Number) chat.get("id")).longValue();
+            send(chatId, reply((String) message.get("text")));
         }
     }
 
-    private String responder(String texto) {
+    private String reply(String text) {
         try {
-            return handler.responder(texto);
+            return handler.reply(text);
         } catch (Exception e) {
-            log.error("Error al responder", e);
+            LOG.error("Error answering a bot message", e);
             return "Ocurrio un error al procesar tu consulta.";
         }
     }
 
-    private void enviar(long chatId, String texto) {
-        String recortado = texto.length() > MAX_CARACTERES ? texto.substring(0, MAX_CARACTERES) : texto;
+    private void send(long chatId, String text) {
+        String trimmed =
+                text.length() > MAX_MESSAGE_LENGTH ? text.substring(0, MAX_MESSAGE_LENGTH) : text;
         telegram.post()
                 .uri("/sendMessage")
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("chat_id", chatId, "text", recortado))
+                .body(Map.of("chat_id", chatId, "text", trimmed))
                 .retrieve()
                 .toBodilessEntity();
     }
 
-    private void esperar() {
+    private void waitBeforeRetry() {
         try {
-            Thread.sleep(5000);
+            Thread.sleep(RETRY_DELAY_MS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            activo = false;
+            running = false;
         }
     }
 }

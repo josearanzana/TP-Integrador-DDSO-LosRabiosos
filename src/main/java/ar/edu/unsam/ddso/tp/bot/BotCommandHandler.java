@@ -1,24 +1,30 @@
 package ar.edu.unsam.ddso.tp.bot;
 
-import ar.edu.unsam.ddso.tp.models.Digitalizacion;
-import ar.edu.unsam.ddso.tp.models.Pieza;
-import ar.edu.unsam.ddso.tp.models.Tag;
-import ar.edu.unsam.ddso.tp.services.DigitalizacionService;
-import ar.edu.unsam.ddso.tp.services.PiezaService;
-import ar.edu.unsam.ddso.tp.services.TagService;
+import ar.edu.unsam.ddso.tp.dto.DigitizationResponseDTO;
+import ar.edu.unsam.ddso.tp.dto.PageResponseDTO;
+import ar.edu.unsam.ddso.tp.dto.PieceResponseDTO;
+import ar.edu.unsam.ddso.tp.dto.PieceSearchRequestDTO;
+import ar.edu.unsam.ddso.tp.dto.TagResponseDTO;
+import ar.edu.unsam.ddso.tp.service.SearchService;
+import ar.edu.unsam.ddso.tp.service.TagService;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.List;
-import java.util.function.Function;
+import java.util.Locale;
 import java.util.stream.Collectors;
 import org.springframework.stereotype.Component;
 
+/**
+ * Presentation layer for Telegram: turns a chat command into a search and formats the result.
+ * User facing texts are in Spanish because they are shown to the archive users.
+ */
 @Component
 public class BotCommandHandler {
 
-    private static final int MAX_RESULTADOS = 5;
+    static final int MAX_RESULTS = 5;
 
-    private static final String AYUDA = """
+    private static final String HELP =
+            """
             Comandos disponibles:
             /nombre texto - busca piezas por nombre
             /descripcion texto - busca piezas por descripcion
@@ -27,83 +33,91 @@ public class BotCommandHandler {
             /tags - lista los tags disponibles
             """;
 
-    private final PiezaService piezaService;
-    private final DigitalizacionService digitalizacionService;
+    private final SearchService searchService;
     private final TagService tagService;
 
-    public BotCommandHandler(
-            PiezaService piezaService,
-            DigitalizacionService digitalizacionService,
-            TagService tagService) {
-        this.piezaService = piezaService;
-        this.digitalizacionService = digitalizacionService;
+    public BotCommandHandler(SearchService searchService, TagService tagService) {
+        this.searchService = searchService;
         this.tagService = tagService;
     }
 
-    public String responder(String mensaje) {
-        String[] partes = mensaje.trim().split("\\s+", 2);
-        String comando = partes[0].toLowerCase().split("@")[0];
-        String argumento = partes.length > 1 ? partes[1].trim() : "";
+    public String reply(String message) {
+        String[] parts = message.trim().split("\\s+", 2);
+        String command = parts[0].toLowerCase(Locale.ROOT).split("@")[0];
+        String argument = parts.length > 1 ? parts[1].trim() : "";
 
-        return switch (comando) {
-            case "/start", "/ayuda" -> AYUDA;
-            case "/tags" -> listarTags();
-            case "/nombre" -> buscar(argumento, piezaService::buscarPorNombre);
-            case "/descripcion" -> buscar(argumento, piezaService::buscarPorDescripcion);
-            case "/tag" -> buscar(argumento, digitalizacionService::buscarPiezasPorTag);
-            case "/fecha" -> buscarPorFecha(argumento);
-            default -> "No entendi el comando.\n" + AYUDA;
+        return switch (command) {
+            case "/start", "/ayuda" -> HELP;
+            case "/tags" -> listTags();
+            case "/nombre" -> search(argument, filter(argument, null, null, null));
+            case "/descripcion" -> search(argument, filter(null, argument, null, null));
+            case "/tag" -> search(argument, filter(null, null, null, argument));
+            case "/fecha" -> searchByDate(argument);
+            default -> "No entendi el comando.\n" + HELP;
         };
     }
 
     // ---------- Comandos ----------
 
-    private String buscar(String argumento, Function<String, List<Pieza>> busqueda) {
-        if (argumento.isEmpty()) {
-            return "Falta el texto a buscar.\n" + AYUDA;
+    private String search(String argument, PieceSearchRequestDTO filter) {
+        if (argument.isEmpty()) {
+            return "Falta el texto a buscar.\n" + HELP;
         }
-        return formatear(busqueda.apply(argumento));
+        return format(searchService.searchPieces(filter));
     }
 
-    private String buscarPorFecha(String argumento) {
+    private String searchByDate(String argument) {
         try {
-            return formatear(piezaService.buscarPorFecha(LocalDate.parse(argumento)));
+            LocalDate date = LocalDate.parse(argument);
+            return format(searchService.searchPieces(filter(null, null, date, null)));
         } catch (DateTimeParseException e) {
             return "La fecha debe tener el formato aaaa-mm-dd, por ejemplo 2026-11-29.";
         }
     }
 
-    private String listarTags() {
-        List<Tag> tags = tagService.obtenerTodos();
+    private String listTags() {
+        List<TagResponseDTO> tags = tagService.findAll();
         if (tags.isEmpty()) {
             return "Todavia no hay tags.";
         }
         return "Tags disponibles: "
-                + tags.stream().map(Tag::getNombre).collect(Collectors.joining(", "));
+                + tags.stream().map(TagResponseDTO::name).collect(Collectors.joining(", "));
+    }
+
+    private static PieceSearchRequestDTO filter(
+            String name, String description, LocalDate date, String tag) {
+        return new PieceSearchRequestDTO(name, description, date, date, tag, 0, MAX_RESULTS);
     }
 
     // ---------- Formato de la respuesta ----------
 
-    private String formatear(List<Pieza> piezas) {
-        if (piezas.isEmpty()) {
+    private String format(PageResponseDTO<PieceResponseDTO> result) {
+        if (result.totalElements() == 0) {
             return "No encontre piezas.";
         }
-        StringBuilder texto = new StringBuilder("Encontre " + piezas.size() + " pieza(s)");
-        if (piezas.size() > MAX_RESULTADOS) {
-            texto.append(", muestro las primeras ").append(MAX_RESULTADOS);
+        StringBuilder text = new StringBuilder("Encontre " + result.totalElements() + " pieza(s)");
+        if (result.totalElements() > MAX_RESULTS) {
+            text.append(", muestro las primeras ").append(MAX_RESULTS);
         }
-        texto.append(":\n");
-        piezas.stream().limit(MAX_RESULTADOS).forEach(pieza -> texto.append(formatearPieza(pieza)));
-        return texto.toString();
+        text.append(":\n");
+        result.content().forEach(piece -> text.append(formatPiece(piece)));
+        return text.toString();
     }
 
-    private String formatearPieza(Pieza pieza) {
-        StringBuilder texto = new StringBuilder("\n");
-        texto.append(pieza.getNombre()).append(" - ").append(pieza.getDescripcion()).append("\n");
-        for (Digitalizacion digitalizacion : digitalizacionService.obtenerPorPieza(pieza.getId())) {
-            texto.append("  ").append(digitalizacion.getUrl())
-                    .append(" (").append(digitalizacion.getDescripcion()).append(")\n");
+    private String formatPiece(PieceResponseDTO piece) {
+        StringBuilder text = new StringBuilder("\n");
+        text.append(piece.name());
+        if (piece.description() != null) {
+            text.append(" - ").append(piece.description());
         }
-        return texto.toString();
+        text.append(" (").append(piece.creationDate()).append(")\n");
+        for (DigitizationResponseDTO digitization : piece.digitizations()) {
+            text.append("  ").append(digitization.url());
+            if (digitization.description() != null) {
+                text.append(" - ").append(digitization.description());
+            }
+            text.append('\n');
+        }
+        return text.toString();
     }
 }

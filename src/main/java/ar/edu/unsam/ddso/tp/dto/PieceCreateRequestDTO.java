@@ -1,0 +1,7 @@
+package ar.edu.unsam.ddso.tp.dto;
+
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+
+public record PieceCreateRequestDTO(
+        @NotBlank @Size(max = 255) String name, @Size(max = 2000) String description) {}

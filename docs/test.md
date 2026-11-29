@@ -1,76 +1,115 @@
 # Secuencia de prueba
 
-Recorrida completa del sistema con PowerShell. La base es H2 en memoria, así que
-cada vez que se reinicia la app arranca vacía y los ids empiezan en 1.
+Recorrida completa del sistema: crear un tag, crear una pieza, crear una digitalización, catalogarla con el tag y buscarla.
+
+La app arranca con los datos de `data.sql` (tags 1 a 3, piezas 1 a 3, digitalizaciones 1 a 4), así que lo que se crea acá toma el id siguiente: tag 4, pieza 4 y digitalización 5. Cada reinicio vuelve a ese estado.
 
 ## 0. Levantar la app
 
-```powershell
+```bash
 ./mvnw spring-boot:run
 ```
 
-Los pasos siguientes se corren en otra terminal.
+Los pasos siguientes se corren en otra terminal. Están en `curl` (macOS, Linux o Git Bash). Al final está la misma secuencia en PowerShell.
 
-## 1. Preparar variables
+## 1. Ver los datos de ejemplo
 
-```powershell
-$u = "http://localhost:8080"
-$h = @{ "Content-Type" = "application/json" }
+```bash
+curl -s localhost:8080/tags
+curl -s "localhost:8080/pieces?size=5"
 ```
+
+Esperado: 3 tags y una página con 3 piezas (`totalElements: 3`).
 
 ## 2. Crear un tag
 
-```powershell
-Invoke-RestMethod -Method Post -Uri "$u/tags" -Headers $h -Body '{"nombre":"Historia"}'
+```bash
+curl -s -X POST localhost:8080/tags -H "Content-Type: application/json" -d '{"name":"Deportes"}'
 ```
 
-Resultado esperado: el tag con `id` 1.
+Esperado: `201` con `{"id":4,"name":"Deportes"}`.
 
 ## 3. Crear una pieza
 
-```powershell
-Invoke-RestMethod -Method Post -Uri "$u/piezas" -Headers $h -Body '{"nombre":"Diario La Nacion","descripcion":"Edicion 1950"}'
+```bash
+curl -s -X POST localhost:8080/pieces -H "Content-Type: application/json" \
+  -d '{"name":"El Grafico","description":"Revista de 1986"}'
 ```
 
-Resultado esperado: la pieza con `id` 1 y la fecha de alta de hoy.
-
-Nota: PowerShell 5 no envía bien las tildes en el body. Por eso los ejemplos van sin tildes.
+Esperado: `201` con la pieza `id` 4 y `creationDate` de hoy.
 
 ## 4. Crear una digitalización de la pieza
 
-```powershell
-Invoke-RestMethod -Method Post -Uri "$u/piezas/1/digitalizaciones" -Headers $h -Body '{"url":"https://archivo.com/foto.jpg","descripcion":"Portada"}'
+```bash
+curl -s -X POST localhost:8080/pieces/4/digitizations -H "Content-Type: application/json" \
+  -d '{"url":"https://archivo.example/grafico-1986.jpg","description":"Tapa"}'
 ```
 
-Resultado esperado: la digitalización con `id` 1.
+Esperado: `201` con la digitalización `id` 5, `pieceId` 4 y `tags` vacío.
 
-## 5. Asociar el tag a la digitalización
+## 5. Catalogar la digitalización con el tag
 
-```powershell
-Invoke-RestMethod -Method Post -Uri "$u/piezas/digitalizaciones/1/tags/1"
+```bash
+curl -s -X POST localhost:8080/digitizations/5/tags/4
 ```
 
-Resultado esperado: la digitalización con el tag `Historia` en su lista de tags.
+Esperado: la digitalización con `Deportes` en `tags`.
 
-## 6. Buscar piezas
+## 6. Buscar
 
-```powershell
-# por nombre
-Invoke-RestMethod -Uri "$u/piezas/buscar?nombre=diario"
-# por descripción
-Invoke-RestMethod -Uri "$u/piezas/buscarPorDescripcion?descripcion=1950"
-# por fecha de alta (hoy)
-Invoke-RestMethod -Uri ("$u/piezas/buscarPorFecha?fecha=" + (Get-Date -Format "yyyy-MM-dd"))
-# por tag
-Invoke-RestMethod -Uri "$u/piezas/buscarPiezasPorTag?tag=Historia"
+```bash
+curl -s "localhost:8080/pieces?tag=deportes"                    # por tag
+curl -s "localhost:8080/pieces?name=grafico"                    # por nombre
+curl -s "localhost:8080/pieces?description=1986"                # por descripcion
+curl -s "localhost:8080/pieces?from=$(date +%F)&to=$(date +%F)" # dadas de alta hoy
+curl -s "localhost:8080/pieces?tag=prensa&description=1950"     # filtros combinados (pieza 1 de ejemplo)
+curl -s "localhost:8080/pieces?size=2&page=1"                   # paginado
 ```
 
-Resultado esperado: en las cuatro búsquedas aparece la pieza "Diario La Nacion".
+Esperado: las cuatro primeras devuelven "El Grafico". La combinada devuelve "Diario Clarin". La última devuelve la página 2 de 2 (`totalElements: 4`).
 
-## 7. Casos de error
+## 7. Administrar tags en tiempo de ejecución
 
-```powershell
-Invoke-RestMethod -Method Post -Uri "$u/piezas/999/digitalizaciones" -Headers $h -Body '{"url":"x","descripcion":"y"}'
+```bash
+curl -s -X PUT localhost:8080/tags/4 -H "Content-Type: application/json" -d '{"name":"Deporte"}'  # 200, renombrado
+curl -s -X DELETE localhost:8080/tags/4 -w "%{http_code}\n"     # 409: la digitalizacion 5 lo usa
+curl -s -X DELETE localhost:8080/digitizations/5/tags/4         # se lo saca
+curl -s -X DELETE localhost:8080/tags/4 -w "%{http_code}\n"     # 204: ahora si se borra
 ```
 
-Resultado esperado: error 404 con `{"error":"Pieza no encontrada"}`.
+## 8. Casos de error
+
+```bash
+curl -s -X POST localhost:8080/pieces/999/digitizations -H "Content-Type: application/json" \
+  -d '{"url":"https://x","description":"y"}'                     # 404 Piece 999 not found
+curl -s -X POST localhost:8080/tags -H "Content-Type: application/json" -d '{"name":"prensa"}'  # 409 ya existe
+curl -s -X POST localhost:8080/pieces -H "Content-Type: application/json" -d '{"name":""}'      # 400 name vacio
+curl -s "localhost:8080/pieces?from=29-11-2026"                  # 400 fecha invalida
+curl -s -X POST localhost:8080/digitizations/1/tags/1            # 409 ya tiene el tag
+```
+
+## 9. Bot de Telegram
+
+Con la app levantada con `TELEGRAM_BOT_TOKEN` (ver README), escribirle al bot:
+
+```
+/tags
+/tag prensa
+/nombre grafico
+/fecha 2026-11-15
+```
+
+Esperado: `/tag prensa` responde "Diario Clarin" y "Revista Caras y Caretas" con sus urls. `/fecha 2026-11-15` responde las dos piezas de ejemplo de ese día.
+
+## Anexo: la misma secuencia en PowerShell
+
+```powershell
+$u = "http://localhost:8080"; $h = @{ "Content-Type" = "application/json" }
+Invoke-RestMethod -Method Post -Uri "$u/tags" -Headers $h -Body '{"name":"Deportes"}'
+Invoke-RestMethod -Method Post -Uri "$u/pieces" -Headers $h -Body '{"name":"El Grafico","description":"Revista de 1986"}'
+Invoke-RestMethod -Method Post -Uri "$u/pieces/4/digitizations" -Headers $h -Body '{"url":"https://archivo.example/grafico-1986.jpg","description":"Tapa"}'
+Invoke-RestMethod -Method Post -Uri "$u/digitizations/5/tags/4"
+(Invoke-RestMethod -Uri "$u/pieces?tag=deportes").content
+```
+
+PowerShell 5 no manda bien las tildes en el body, por eso los ejemplos van sin tildes.
